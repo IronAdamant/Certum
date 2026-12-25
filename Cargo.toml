@@ -1,0 +1,29 @@
+[package]
+name = "certum"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "MIT"
+publish = false
+description = "Standalone pure-std Rust formal verification orchestrator, opaque content-addressed proof cache, and semantic contract anti-weakening guard."
+readme = "README.md"
+autobins = false
+default-run = "certum"
+
+[dependencies]
+
+[dev-dependencies]
+
+[build-dependencies]
+
+[profile.release]
+debug = false
+strip = "debuginfo"
+
+[[bin]]
+name = "certum"
+path = "src/main.rs"
+
+[[bin]]
+name = "certum-mcp"
+path = "src/bin/certum-mcp.rs"

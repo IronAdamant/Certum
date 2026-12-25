@@ -1,0 +1,6 @@
+/target/
+/.certum/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
