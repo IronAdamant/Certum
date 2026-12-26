@@ -20,9 +20,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::git_exec::GitExec;
 use crate::velum::git_union::compute_union_paths;
-use crate::velum::root::{
-    has_ntfs_ads, normalize_separators, sanitize_ntfs_path, strip_verbatim_prefix,
-};
+#[cfg(target_os = "macos")]
+use crate::velum::root::normalize_separators;
+use crate::velum::root::{has_ntfs_ads, sanitize_ntfs_path, strip_verbatim_prefix};
 
 /// Maximum allowed byte length for `Sigillum` `unlock_payload` and `unlock_sig` files (64 KiB).
 pub const MAX_UNLOCK_FILE_BYTES: u64 = 64 * 1024;

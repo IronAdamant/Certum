@@ -1,25 +1,37 @@
 # Certum
 
-**Standalone, zero-dependency Rust formal verification orchestrator, opaque content-addressed proof cache, and semantic contract anti-weakening guard.**
+**Prove Rust functions mathematically, cache proofs so refactors stay fast, and block silent weakening of your contracts.**
 
-> **Status (`v0.1.0`):** Standalone pure-`std` Rust implementation (`certum` CLI + `certum-mcp` stdio server) is complete and verified against `Velum v0.3.1`. See [COMPLETE_PROJECT_DOCUMENTATION.md](COMPLETE_PROJECT_DOCUMENTATION.md) and [wiki-local/spec-project.md](wiki-local/spec-project.md).
+> **Status (`v0.1.0`):** Complete, pure-`std` Rust (`certum` CLI + `certum-mcp` stdio server), zero external crates, verified against `Velum v0.3.6`. See [COMPLETE_PROJECT_DOCUMENTATION.md](COMPLETE_PROJECT_DOCUMENTATION.md) and [wiki-local/spec-project.md](wiki-local/spec-project.md).
 
 ---
 
-## Why It Matters (Plain English)
+## What It Does (Plain English)
 
-Think of **Certum** (*Latin: "mathematically proved / certain"*) like an **automated structural inspector with a tamper-evident stamp book** sitting beside your Rust compiler:
+Think of **Certum** (*Latin: "certain / proved"*) as an **automated proof inspector with a tamper-evident stamp book** sitting beside your Rust compiler:
 
-- **Proves properties instead of only sampling inputs:** Wraps installed Rust formal verification backends (`kani`, `verus`, `cargo creusot`, `cbmc`) with auto-tactics first, returning exact `file:line:column` obligations and concrete counterexample inputs instead of burying developers or AI agents in raw solver dumps.
-- **Opaque-by-default proof cache (fast incremental loops, zero stale proofs):** A caller function's proof key hashes only its callees' **proved contracts** — never callee bodies. Refactoring an internal implementation while preserving its contract yields a **100% cache hit** for callers, while changing any referenced constant, struct, trait, or unresolvable macro/wildcard import **fails closed to a cache miss**.
-- **Stops silent contract weakening:** Before verifying a diff, Certum compares `#[requires]`, `#[ensures]`, `#[invariant]`, `kani::requires`/`ensures`, and `verus!` clauses against the base revision. Deleting or weakening a contract without an out-of-band human `Sigillum` signature immediately fails closed (`contract_weakening_blocked`).
-- **Exposes silent `assume` smuggling:** Any `kani::assume`, `verus::assume`, `#[verifier::external_body]`, or `#[verifier::admit]` site is surfaced explicitly with `status: "assumed"` so unproved assumptions never disguise themselves as mathematical proofs.
+- **Runs formal proofs, not just unit tests:** Connects to whichever Rust formal verifiers you already have installed (`kani`, `verus`, `cargo creusot`, `cbmc`) and reports exact `file:line:column` failures and concrete counterexample inputs instead of walls of raw solver output.
+- **Fast incremental proof cache:** Each function's cache key hashes only the *contracts* of the functions it calls—not their internal code. Refactoring a helper without changing its contract keeps a **100% cache hit** for callers, while changing a referenced constant, struct, trait, or macro safely forces a re-check.
+- **Blocks silent contract weakening:** Before verifying a diff, Certum checks whether `#[requires]`, `#[ensures]`, `#[invariant]`, `kani::requires`/`ensures`, or `verus!` clauses were deleted or loosened compared to the base commit. Any weakening without an out-of-band human `Sigillum` signature is blocked immediately.
+- **Calls out unproved assumptions:** Any `kani::assume`, `verus::assume`, `#[verifier::external_body]`, or `#[verifier::admit]` is labeled explicitly as `"assumed"` so shortcuts never masquerade as full proofs.
 
-### Everyday Examples
+### Common Workflows
 
-- **Checking which formal solvers are available offline:** Run `certum ready --json` to get an honest 5-state health envelope and 5-state `tool_ledger` (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`) with zero hidden installs.
-- **Verifying only what changed in a diff:** Run `certum verify-diff --base HEAD --json` to detect contract weakenings, reuse cached proofs for unaffected callers, execute cache-missed obligations in parallel, and emit a working-tree-stamped receipt without mutating `.git/index`.
-- **Explaining why a proof cache missed:** Run `certum cache-inspect --function wire::decode_header --json` to see the exact component (`body`, `contract`, `callee_contract`, `referenced_def`, or `macro_or_wildcard_invalidation`) that changed `ProofKey(F)`.
+- **See which solvers are installed:** `certum ready --json` reports tool availability honestly (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`) with zero hidden installs.
+- **Verify only what changed in your branch:** `certum verify-diff --base HEAD --json` guards against weakened contracts, reuses cached proofs, runs only affected checks in parallel, and writes a stamped receipt without touching `.git/index`.
+- **Find out why a proof re-ran:** `certum cache-inspect --function wire::decode_header --json` names the exact input (`body`, `contract`, `callee_contract`, `referenced_def`, or `macro_or_wildcard_invalidation`) that changed the cache key.
+
+### Install from Source
+
+Requires Rust `1.83+` (zero external dependencies):
+
+```sh
+git clone https://github.com/IronAdamant/Certum && cd Certum
+cargo install --path . --locked   # installs `certum` and `certum-mcp`
+certum ready --json
+```
+
+> Everything below this line is the **Technical Reference**.
 
 ---
 
@@ -74,7 +86,7 @@ Certum is a strictly **pure-`std` Rust** binary (`rust-toolchain.toml` pinned to
 - `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` are all **empty**.
 - `Cargo.lock` contains strictly **`1` package** (`certum`), enforced mechanically by `tests/zero_deps.rs`.
 - `#![forbid(unsafe_code)]` at crate root.
-- Shared primitives (`crypto`, `stamp`, `json`, `unicode`, `fence`, `mcp`, `os_tools`, `root`, `git_union`, `health`, `compact`) are embedded verbatim from **Velum v0.3.1** into `src/velum/` and cryptographically verified via `velum embed-check src/velum` and `tests/velum_copy.rs`.
+- Shared primitives (`crypto`, `stamp`, `json`, `unicode`, `fence`, `mcp`, `os_tools`, `root`, `git_union`, `health`, `compact`) are embedded verbatim from **Velum v0.3.6** into `src/velum/` and cryptographically verified via `velum embed-check src/velum` and `tests/velum_copy.rs`.
 - External formal solvers (`kani`, `verus`, `cargo creusot`, `cbmc`) are invoked strictly as **out-of-process CLIs** when already installed on the host. Certum **never** auto-installs toolchains.
 
 ---
@@ -102,7 +114,7 @@ Certum is a strictly **pure-`std` Rust** binary (`rust-toolchain.toml` pinned to
 
 ## Documentation Map
 
-- [COMPLETE_PROJECT_DOCUMENTATION.md](COMPLETE_PROJECT_DOCUMENTATION.md) — Full file and planned module inventory (`<500` LOC per code file, 1 primary type per file).
+- [COMPLETE_PROJECT_DOCUMENTATION.md](COMPLETE_PROJECT_DOCUMENTATION.md) — Full file and module inventory (`<500` LOC per code file, 1 primary type per file).
 - [LLM_Development.md](LLM_Development.md) — Chronological development log and phase tracker.
 - [wiki-local/index.md](wiki-local/index.md) — Architecture diagram and complete wiki navigation.
 - [wiki-local/spec-project.md](wiki-local/spec-project.md) — Full Phase 0.0 engineering specification.
