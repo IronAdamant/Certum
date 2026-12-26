@@ -56,7 +56,19 @@ fn init_git_repo(dir: &Path) {
 
 fn commit_all(dir: &Path, msg: &str) {
     run_git(dir, &["add", "-A"]);
-    run_git(dir, &["commit", "-q", "-m", msg]);
+    run_git(
+        dir,
+        &[
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "commit",
+            "-q",
+            "-m",
+            msg,
+        ],
+    );
 }
 
 fn make_link(target: &Path, link: &Path, is_dir: bool) -> bool {
