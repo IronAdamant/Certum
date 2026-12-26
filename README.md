@@ -11,11 +11,11 @@
 
 ## In Plain English
 
-Normal software tests only check the handful of examples a developer thought to write down. **Certum** (*Latin for "certain" or "proved"*) works alongside mathematical proof tools for Rust code so teams can check *every possible input*, not just a few examples—and make sure those checks stay honest over time.
+Normal software tests only check the handful of examples a developer thought to write down. **Certum** (*Latin for "certain" or "proved"*) works alongside mathematical proof tools for Rust code so teams can check code against formal safety rules rather than relying only on hand-picked examples—and make sure those rules stay honest over time.
 
 Think of Certum as a **careful safety inspector with a memory**:
 
-- **Turns dense math-checker output into clear answers:** Connects to Rust proof checkers you already have installed (`kani`, `verus`, `creusot`, or `cbmc`) and points to the exact file, line, and failing input instead of dumping pages of raw logs.
+- **Turns dense math-checker output into clear answers:** Connects to installed proof checkers (`kani`, `verus`, `creusot`, plus a `cbmc` adapter) and points to the exact file, line, and failing input instead of dumping pages of raw logs.
 - **Remembers what was already proved:** Re-running mathematical proofs from scratch can be slow. Certum saves previous results so cleaning up or reorganizing helper code stays fast—and only re-checks the pieces whose rules or dependencies actually changed.
 - **Catches quiet rule-weakening:** If a change deletes or loosens a safety rule (for example, removing a check that a number must stay positive), Certum flags and blocks it unless a human explicitly signs off on the change.
 - **Calls out shortcuts honestly:** If a piece of code skips a proof using an "assume this is true" shortcut, Certum labels it as *assumed* rather than pretending it was fully proved.
@@ -58,7 +58,7 @@ If a proof checker isn't installed yet, Certum tells you plainly (`NOT_INSTALLED
   ```sh
   certum check-contracts --base HEAD --json
   ```
-- **Verify only the parts of the project that changed** (reusing saved proofs for everything else):
+- **Verify only the parts of the project that changed** (reusing saved proofs for everything else; if a diff touches zero contract functions, `verify-diff` returns `OK` with `goals=0` because there is nothing new to re-verify, while verifying a target whose selected prover is missing fails closed):
   ```sh
   certum verify-diff --base HEAD --json
   ```
