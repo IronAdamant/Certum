@@ -120,7 +120,25 @@ impl CliRunner {
                 }
                 i32::from(report.envelope.health.is_error())
             }
-            Err(err) => emit_err(&err, f.json),
+            Err(err) => {
+                if f.json {
+                    let mut env = crate::velum::health::ReadyEnvelope::new(
+                        "certum",
+                        CERTUM_VERSION,
+                        crate::velum::health::HealthState::Error,
+                        err.clone(),
+                    )
+                    .with_state("error")
+                    .to_json();
+                    env.set_key("schema_version", JsonValue::Int(1));
+                    env.set_key("status", JsonValue::Str("error".to_string()));
+                    env.set_key("error", JsonValue::Str(err));
+                    println!("{}", env.to_json_string());
+                    1
+                } else {
+                    emit_err(&err, false)
+                }
+            }
         }
     }
 

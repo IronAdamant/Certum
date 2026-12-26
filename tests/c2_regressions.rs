@@ -139,7 +139,7 @@ fn c2_rt_4_gitignored_cargo_config_custom_build_and_rustflags_invalidate_key() {
     let cargo_base = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"custom_build.rs\"\n";
     let custom_v1 = "fn main() { println!(\"cargo:rustc-cfg=v1\"); }\n";
     let lib_src = "#[ensures(result > x)]\npub fn inc(x: u32) -> u32 { x + 1 }\n";
-    fs::write(repo.join(".gitignore"), ".cargo/\n").unwrap();
+    fs::write(repo.join(".gitignore"), ".cargo\n").unwrap();
     fs::write(repo.join("Cargo.toml"), cargo_base).unwrap();
     fs::write(repo.join("custom_build.rs"), custom_v1).unwrap();
     fs::write(repo.join("src/lib.rs"), lib_src).unwrap();
@@ -249,7 +249,7 @@ fn c2_rt_4_toml_parser_and_symlink_escape_size_guards() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("config.toml"), "[build]\nrustflags = []\n").unwrap();
     init_repo(&repo);
-    fs::write(repo.join(".gitignore"), ".cargo/\n").unwrap();
+    fs::write(repo.join(".gitignore"), ".cargo\n").unwrap();
     fs::write(
         repo.join("src/lib.rs"),
         "pub fn inc(x: u32) -> u32 { x + 1 }\n",
@@ -289,7 +289,7 @@ fn c2_rt_4_toml_parser_and_symlink_escape_size_guards() {
     if make_dir_link(&outside, &cargo_link) {
         let err = ModuleContractIndex::index_repo(&repo, false, None).unwrap_err();
         assert!(err.contains("symlink or reparse"), "err={err}");
-        let _ = fs::remove_dir(&cargo_link);
+        let _ = fs::remove_dir(&cargo_link).or_else(|_| fs::remove_file(&cargo_link));
     }
 
     // Clean repo indexes cleanly again.

@@ -228,29 +228,38 @@ impl MacroExpander {
         qual_prefix: &str,
         index: &mut ModuleContractIndex,
     ) -> Option<(usize, String, Option<usize>)> {
-        let raw_name = trees.get(kw_idx + 1).and_then(TokenTree::ident_str)?;
+        let raw_name = trees.get(kw_idx + 1).and_then(|t| {
+            t.ident_str()
+                .or_else(|| (kind == "const" && t.is_punct("_")).then_some("_"))
+        })?;
         let name = strip_raw_ident(raw_name);
         let mut end = kw_idx + 2;
         let mut member_names = BTreeSet::new();
         let mut trait_body_idx: Option<usize> = None;
         while end < trees.len() {
             let stop = trees[end].is_punct(";")
-                || matches!(
-                    trees[end],
-                    TokenTree::Group {
-                        delim: Delim::Brace,
-                        ..
-                    }
-                );
-            if kind == "trait" {
+                || (kind != "const"
+                    && kind != "static"
+                    && matches!(
+                        trees[end],
+                        TokenTree::Group {
+                            delim: Delim::Brace,
+                            ..
+                        }
+                    ));
+            if matches!(kind, "trait" | "const" | "static") {
                 if let TokenTree::Group {
                     delim: Delim::Brace,
                     tokens,
                     ..
                 } = &trees[end]
                 {
-                    collect_trait_fn_names(tokens, &mut member_names);
-                    trait_body_idx = Some(end);
+                    if kind == "trait" {
+                        collect_trait_fn_names(tokens, &mut member_names);
+                    }
+                    if trait_body_idx.is_none() {
+                        trait_body_idx = Some(end);
+                    }
                 }
             }
             end += 1;
@@ -328,15 +337,43 @@ impl MacroExpander {
         index: &mut ModuleContractIndex,
         sources: &BTreeMap<String, String>,
     ) {
-        if index.functions.is_empty() {
-            return;
-        }
         let defs = index.macro_defs.clone();
         let mut by_qual: BTreeMap<&str, Vec<&MacroDef>> = BTreeMap::new();
         let mut by_short: BTreeMap<&str, Vec<&MacroDef>> = BTreeMap::new();
         for d in &defs {
             by_qual.entry(d.qual_name.as_str()).or_default().push(d);
             by_short.entry(d.short_name.as_str()).or_default().push(d);
+        }
+
+        // Expand item-level invocations of local `macro_rules!` so generated functions,
+        // `#[verifier::external_body]`, `kani::assume`, and `include!()` are indexed.
+        let item_macros = index.item_macros.clone();
+        let mut expanded_item_macros: BTreeSet<(String, String)> = BTreeSet::new();
+        for (file, raw_mac, _line) in item_macros {
+            let norm = normalize_raw_path(&raw_mac);
+            let leaf = norm.rsplit("::").next().unwrap_or(&norm);
+            if is_safe_macro(&norm, leaf) {
+                continue;
+            }
+            if !expanded_item_macros.insert((file, norm.clone())) {
+                continue;
+            }
+            let matched: Vec<&MacroDef> = by_qual
+                .get(norm.as_str())
+                .or_else(|| by_qual.get(raw_mac.as_str()))
+                .or_else(|| by_short.get(leaf))
+                .cloned()
+                .unwrap_or_default();
+            for mdef in matched {
+                let src = sources.get(&mdef.file).map(String::as_str).unwrap_or("");
+                for rhs in &mdef.rhs_groups {
+                    crate::contract_parse::ContractParser::parse_trees(&mdef.file, src, rhs, index);
+                }
+            }
+        }
+
+        if index.functions.is_empty() {
+            return;
         }
 
         let mut extra_includes: Vec<OpaqueInclude> = Vec::new();
@@ -394,7 +431,7 @@ impl MacroExpander {
                         .unwrap_or_default();
                     let mut merged_aliases = mdef.scope_aliases.clone();
                     merged_aliases.extend(func.use_aliases.clone());
-                    let scanner = ContractBodyScanner::new(&mdef.file, &mlines, false);
+                    let scanner = ContractBodyScanner::new(&mdef.file, &mlines, func.in_verus);
                     let empty_toks = Vec::new();
                     let empty_idents = BTreeSet::new();
                     let empty_cfgs = Vec::new();

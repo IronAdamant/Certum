@@ -157,6 +157,12 @@ impl CertumMcpHandler {
             Err(e) => return ToolResult::err(ErrorClass::InvalidParams, e),
         };
         let jobs = match opt_usize_pos(args, "jobs") {
+            Ok(Some(j)) if j > 64 => {
+                return ToolResult::err(
+                    ErrorClass::InvalidParams,
+                    format!("'jobs' ({j}) exceeds maximum allowed (64)"),
+                );
+            }
             Ok(j) => j,
             Err(e) => return ToolResult::err(ErrorClass::InvalidParams, e),
         };

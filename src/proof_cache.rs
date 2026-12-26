@@ -26,6 +26,7 @@ pub struct IndexMeta {
     pub functions_indexed: usize,
     pub workspace_digest: String,
     pub analysed_at: String,
+    pub git_commit: Option<String>,
 }
 
 /// Content-addressed external proof cache with fail-closed integrity checks.
@@ -75,12 +76,13 @@ impl ProofCache {
         ProofKeyBuilder::compute(index, func, backend)
     }
 
-    /// Look up a cached proof payload, failing closed on corruption or macros/wildcards.
+    /// Look up a cached proof payload, failing closed on corruption, symlinks, or macros/wildcards.
     pub fn get_entry(&self, comp: &ProofKeyComputation) -> Option<JsonValue> {
         if comp.fail_closed_macro_or_wildcard {
             return None;
         }
-        let raw = fs::read_to_string(self.entry_path(&comp.proof_key)).ok()?;
+        let path = self.entry_path(&comp.proof_key);
+        let raw = read_safe_cache_file(&self.dir, &path)?;
         let parsed = JsonValue::parse(&raw).ok()?;
         if parsed.get("schema_version").and_then(JsonValue::as_i64) != Some(1)
             || parsed.get("proof_key").and_then(JsonValue::as_str) != Some(comp.proof_key.as_str())
@@ -152,6 +154,7 @@ impl ProofCache {
         if !dir.exists() {
             return Ok(0);
         }
+        PathGuard::validate_cache_dir(&dir)?;
         let mut count = 0usize;
         for entry in fs::read_dir(&dir).map_err(|e| format!("read cache dir: {e}"))? {
             if entry
@@ -169,7 +172,7 @@ impl ProofCache {
 
     pub fn write_index_meta(&self, meta: &IndexMeta) -> Result<(), String> {
         PathGuard::validate_cache_dir(&self.dir)?;
-        let obj = JsonValue::object(vec![
+        let mut fields = vec![
             ("schema_version", JsonValue::Int(1)),
             ("files_indexed", JsonValue::Int(meta.files_indexed as i64)),
             (
@@ -181,7 +184,11 @@ impl ProofCache {
                 JsonValue::Str(meta.workspace_digest.clone()),
             ),
             ("analysed_at", JsonValue::Str(meta.analysed_at.clone())),
-        ]);
+        ];
+        if let Some(ref commit) = meta.git_commit {
+            fields.push(("git_commit", JsonValue::Str(commit.clone())));
+        }
+        let obj = JsonValue::object(fields);
         atomic_write(
             &self.dir.join("index_meta.json"),
             obj.to_json_string().as_bytes(),
@@ -190,9 +197,10 @@ impl ProofCache {
 
     pub fn read_index_meta(&self) -> Result<Option<IndexMeta>, String> {
         let path = self.dir.join("index_meta.json");
-        if !path.exists() {
+        if fs::symlink_metadata(&path).is_err() {
             return Ok(None);
         }
+        PathGuard::check_regular_no_traversal(&path, "index_meta", Some(4 * 1024 * 1024))?;
         let raw = fs::read_to_string(&path).map_err(|e| format!("read index_meta: {e}"))?;
         let v = JsonValue::parse(&raw).map_err(|e| format!("corrupt index_meta: {e}"))?;
         if v.get("schema_version").and_then(JsonValue::as_i64) != Some(1) {
@@ -209,16 +217,22 @@ impl ProofCache {
                 .map(str::to_string)
                 .ok_or_else(|| format!("missing {k}"))
         };
+        let git_commit = v
+            .get("git_commit")
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         Ok(Some(IndexMeta {
             files_indexed: u("files_indexed")? as usize,
             functions_indexed: u("functions_indexed")? as usize,
             workspace_digest: s("workspace_digest")?,
             analysed_at: s("analysed_at")?,
+            git_commit,
         }))
     }
 
     pub fn is_indexing_locked(&self) -> bool {
-        self.dir.join("indexing.lock").exists()
+        is_lock_fresh(&self.dir.join("indexing.lock"))
     }
 
     fn entry_path(&self, proof_key: &str) -> PathBuf {
@@ -248,7 +262,9 @@ impl ProofCache {
     }
 
     fn load_last_components(&self, func_name: &str) -> Option<(String, KeyComponents)> {
-        let v = JsonValue::parse(&fs::read_to_string(self.fn_meta_path(func_name)).ok()?).ok()?;
+        let path = self.fn_meta_path(func_name);
+        let raw = read_safe_cache_file(&self.dir, &path)?;
+        let v = JsonValue::parse(&raw).ok()?;
         Some((
             v.get("proof_key")?.as_str()?.to_string(),
             KeyComponents::from_json(v.get("components")?)?,
@@ -256,17 +272,67 @@ impl ProofCache {
     }
 }
 
+/// Returns `true` when `lock_path` is a non-symlink regular file modified within the last 60s.
+pub(crate) fn is_lock_fresh(lock_path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(lock_path) else {
+        return false;
+    };
+    if PathGuard::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(mtime) = meta.modified() else {
+        return true;
+    };
+    std::time::SystemTime::now()
+        .duration_since(mtime)
+        .map_or(true, |age| age < std::time::Duration::from_secs(60))
+}
+
+fn read_safe_cache_file(cache_root: &Path, path: &Path) -> Option<String> {
+    if PathGuard::validate_cache_dir(cache_root).is_err() {
+        return None;
+    }
+    if PathGuard::check_regular_no_traversal(path, "cache file", Some(4 * 1024 * 1024)).is_err() {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
 pub(crate) fn atomic_write(dest: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
+        PathGuard::validate_cache_dir(parent)?;
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        PathGuard::validate_cache_dir(parent)?;
+    }
+    if let Ok(m) = fs::symlink_metadata(dest) {
+        if PathGuard::is_symlink_or_reparse(&m) {
+            return Err(format!(
+                "unsafe path rejected: cache file '{}' is a symlink or reparse point",
+                dest.display()
+            ));
+        }
     }
     let tmp = dest.with_extension(format!("tmp-{}", id_hex(6)));
-    if let Err(e) = fs::write(&tmp, data) {
+    if let Ok(m) = fs::symlink_metadata(&tmp) {
+        if PathGuard::is_symlink_or_reparse(&m) {
+            return Err(format!(
+                "unsafe path rejected: temp cache file '{}' is a symlink or reparse point",
+                tmp.display()
+            ));
+        }
+    }
+    use std::io::Write;
+    let write_res = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(data));
+    if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(format!("write temp {}: {e}", tmp.display()));
     }
     if fs::rename(&tmp, dest).is_err() {
-        if dest.exists() {
+        if fs::symlink_metadata(dest).is_ok_and(|m| !PathGuard::is_symlink_or_reparse(&m)) {
             let _ = fs::remove_file(dest);
             if fs::rename(&tmp, dest).is_ok() {
                 return Ok(());

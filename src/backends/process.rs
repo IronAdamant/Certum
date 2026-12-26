@@ -53,7 +53,7 @@ impl SolverProcess {
                 continue;
             }
             let direct = dir.join(bin);
-            if direct.is_file() {
+            if is_exec_file(&direct) {
                 return Some(direct);
             }
             #[cfg(windows)]
@@ -85,6 +85,7 @@ impl SolverProcess {
             "USERPROFILE",
             "TEMP",
             "TMP",
+            "TMPDIR",
             "ComSpec",
             "PATHEXT",
         ] {
@@ -235,5 +236,23 @@ impl SolverProcess {
         } else {
             "property_check".to_string()
         }
+    }
+}
+
+fn is_exec_file(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
     }
 }

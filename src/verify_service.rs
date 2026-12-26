@@ -108,10 +108,49 @@ impl VerifyService {
         let _lock = if force_lock || is_cold {
             fs::create_dir_all(cache.dir())
                 .map_err(|e| format!("cannot create cache dir '{}': {e}", cache.dir().display()))?;
+            PathGuard::validate_cache_dir(cache.dir())?;
             let p = cache.dir().join("indexing.lock");
-            fs::write(&p, b"indexing\n")
-                .map_err(|e| format!("cannot write cache lock '{}': {e}", p.display()))?;
-            Some(LockFileGuard(p))
+            if let Ok(m) = fs::symlink_metadata(&p) {
+                if PathGuard::is_symlink_or_reparse(&m) {
+                    return Err(format!(
+                        "unsafe path rejected: cache lock '{}' is a symlink or reparse point",
+                        p.display()
+                    ));
+                }
+            }
+            use std::io::Write;
+            let mut acquired = None;
+            for attempt in 0..2 {
+                match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                    Ok(mut f) => {
+                        writeln!(f, "pid={}", std::process::id()).map_err(|e| {
+                            format!("cannot write cache lock '{}': {e}", p.display())
+                        })?;
+                        acquired = Some(LockFileGuard(p.clone()));
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        if let Ok(m) = fs::symlink_metadata(&p) {
+                            if PathGuard::is_symlink_or_reparse(&m) {
+                                return Err(format!(
+                                    "unsafe path rejected: cache lock '{}' is a symlink or reparse point",
+                                    p.display()
+                                ));
+                            }
+                        }
+                        if !crate::proof_cache::is_lock_fresh(&p) && attempt == 0 {
+                            let _ = fs::remove_file(&p);
+                            continue;
+                        }
+                        // Live concurrent warm owns the lock: do NOT delete it on drop.
+                        break;
+                    }
+                    Err(e) => {
+                        return Err(format!("cannot write cache lock '{}': {e}", p.display()));
+                    }
+                }
+            }
+            acquired
         } else {
             None
         };
@@ -128,11 +167,17 @@ impl VerifyService {
                 &format!("{parsed_files}/{total_files} files"),
             ))),
             IndexLoadOutcome::Ready(idx) => {
+                let git_commit = crate::git_exec::GitExec::run_output(root, &["rev-parse", "HEAD"])
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty());
                 cache.write_index_meta(&IndexMeta {
                     files_indexed: idx.files_indexed,
                     functions_indexed: idx.functions.len(),
                     workspace_digest: idx.workspace_digest.clone(),
                     analysed_at: utc_now_rfc3339(),
+                    git_commit,
                 })?;
                 Ok(ServiceOutcome::Done(idx))
             }

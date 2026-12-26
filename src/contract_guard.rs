@@ -228,6 +228,36 @@ impl ContractGuard {
             }
         }
         diff_mod_decl_cfgs(base_idx, head_idx, &mut violations);
+        let base_assumed: std::collections::BTreeSet<(String, String, String, String)> = base_idx
+            .all_assumed_sites()
+            .into_iter()
+            .map(|s| (s.file, s.function, s.kind, s.line_sha256))
+            .collect();
+        for site in head_idx.all_assumed_sites() {
+            if matches!(
+                site.kind.as_str(),
+                "include_macro" | "path_attr" | "aliased_assume"
+            ) {
+                continue; // Already reported via `opaque_includes` below.
+            }
+            let key = (
+                site.file.clone(),
+                site.function.clone(),
+                site.kind.clone(),
+                site.line_sha256.clone(),
+            );
+            if !base_assumed.contains(&key) {
+                violations.push(mk_viol(
+                    &site.function,
+                    &site.file,
+                    site.line,
+                    "added_assumption",
+                    &site.kind,
+                    None,
+                    Some(site.kind.clone()),
+                ));
+            }
+        }
         for inc in &head_idx.opaque_includes {
             violations.push(mk_viol(
                 &inc.function,

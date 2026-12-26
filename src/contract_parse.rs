@@ -43,6 +43,16 @@ impl<'a> ContractParser<'a> {
     /// Parse one Rust source file and insert its items into `index`.
     pub fn parse_file(rel_path: &'a str, src: &'a str, index: &mut ModuleContractIndex) {
         let trees = RustLexer::parse_trees(src);
+        Self::parse_trees(rel_path, src, &trees, index);
+    }
+
+    /// Parse pre-tokenized Rust items (e.g. expanded `macro_rules!` RHS) into `index`.
+    pub(crate) fn parse_trees(
+        rel_path: &'a str,
+        src: &'a str,
+        trees: &[TokenTree],
+        index: &mut ModuleContractIndex,
+    ) {
         let mod_prefix = module_prefix_from_path(rel_path);
         let mut parser = Self {
             file: rel_path,
@@ -60,7 +70,7 @@ impl<'a> ContractParser<'a> {
             impl_header_tokens: Vec::new(),
             impl_header_idents: BTreeSet::new(),
         };
-        parser.scan_items(&trees, &env, index);
+        parser.scan_items(trees, &env, index);
     }
 
     fn scan_items(
@@ -232,6 +242,17 @@ impl<'a> ContractParser<'a> {
                 }
             }
         }
+        if let Some(TokenTree::Group { delim, .. }) = trees.get(bang_idx + 1) {
+            if is_any_macro_delim(*delim) {
+                if !has_always_false_cfg(attrs) {
+                    index
+                        .item_macros
+                        .push((self.file.to_string(), resolved, trees[i].line()));
+                }
+                let end = bang_idx + 2;
+                return Some(end + usize::from(trees.get(end).is_some_and(|t| t.is_punct(";"))));
+            }
+        }
         None
     }
 
@@ -352,15 +373,17 @@ impl<'a> ContractParser<'a> {
         if let Some(body_i) = trait_body_idx {
             if let TokenTree::Group { tokens, .. } = &trees[body_i] {
                 let mut child = env.clone();
-                child.qual_prefix = qual_name.clone();
-                child.impl_prefix = Some(qual_name);
-                child.in_trait = true;
                 append_non_trivial_cfgs(attrs, &mut child.cfgs);
-                let trait_hdr = &trees[kw_idx..body_i];
-                child
-                    .impl_header_tokens
-                    .extend(RustLexer::canonicalize_trees(trait_hdr));
-                collect_idents(trait_hdr, &mut child.impl_header_idents);
+                if kind == "trait" {
+                    child.qual_prefix = qual_name.clone();
+                    child.impl_prefix = Some(qual_name);
+                    child.in_trait = true;
+                    let trait_hdr = &trees[kw_idx..body_i];
+                    child
+                        .impl_header_tokens
+                        .extend(RustLexer::canonicalize_trees(trait_hdr));
+                    collect_idents(trait_hdr, &mut child.impl_header_idents);
+                }
                 self.scan_items(tokens, &child, index);
             }
         }
@@ -451,6 +474,7 @@ impl<'a> ContractParser<'a> {
                 is_proof_harness: extracted.is_proof_harness,
                 is_proof_lemma_file: self.file.starts_with("proofs/")
                     || self.file.contains("/proofs/"),
+                in_verus: self.in_verus,
                 cfg_attrs: extracted.cfg_attrs,
                 signature_tokens: extracted.signature_tokens,
                 body_tokens: extracted.body_tokens,

@@ -174,6 +174,7 @@ impl<'a> ContractBodyScanner<'a> {
         let mut in_block_stmt = false;
         let mut in_callable = false;
         let mut has_diverged = false;
+        let mut pending_stmt_cfg: Option<String> = None;
         while i < trees.len() {
             if trees[i].is_punct("#") {
                 let mut stmt_attrs = Vec::new();
@@ -200,12 +201,32 @@ impl<'a> ContractBodyScanner<'a> {
                     let has_cfg = stmt_attrs
                         .iter()
                         .any(|a| a.path == "cfg" || a.from_cfg_attr || a.depth_exceeded);
+                    let cfg_stmt_pred: Option<String> = {
+                        let preds: Vec<String> = stmt_attrs
+                            .iter()
+                            .filter(|a| a.is_non_trivial_cfg())
+                            .map(|a| RustLexer::format_canonical(&a.args_tokens))
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if preds.is_empty() {
+                            None
+                        } else if preds.len() == 1 {
+                            Some(preds[0].clone())
+                        } else {
+                            Some(format!("all({})", preds.join(", ")))
+                        }
+                    };
                     let decorates_fn = is_local_fn_ahead(trees, i);
                     let allow = branch_depth == 0
                         && stmt_start
                         && !has_diverged
                         && !has_cfg
                         && !decorates_fn;
+                    let allow_cond_attr = branch_depth == 0
+                        && stmt_start
+                        && !has_diverged
+                        && !decorates_fn
+                        && cfg_stmt_pred.is_none();
                     for attr in &stmt_attrs {
                         if attr.depth_exceeded {
                             out.assumed.push(self.make_assumed(
@@ -233,7 +254,10 @@ impl<'a> ContractBodyScanner<'a> {
                             });
                         }
                         if let Some(c) = attr.to_contract_with_aliases(false, aliases) {
-                            if (c.clause_type == "requires" && !decorates_fn) || allow {
+                            if (c.clause_type == "requires" && !decorates_fn)
+                                || allow
+                                || (attr.from_cfg_attr && attr.conditional && allow_cond_attr)
+                            {
                                 out.contracts.push(c);
                             }
                         } else if let Some(kind) = attr.assumed_kind_with_aliases(aliases) {
@@ -241,20 +265,32 @@ impl<'a> ContractBodyScanner<'a> {
                         }
                     }
                     if decorates_fn {
+                        pending_stmt_cfg = None;
                         (in_block_stmt, in_callable, stmt_start) = (true, true, false);
+                    } else if let Some(pred) = cfg_stmt_pred {
+                        let was_stmt_start = stmt_start;
+                        pending_stmt_cfg = if was_stmt_start && branch_depth == 0 && !has_diverged {
+                            Some(pred)
+                        } else {
+                            None
+                        };
+                        (in_block_stmt, stmt_start) = (is_block_stmt_head(trees, i), false);
                     } else if has_cfg {
+                        pending_stmt_cfg = None;
                         (in_block_stmt, stmt_start) = (is_block_stmt_head(trees, i), false);
                     }
                     continue;
                 }
             }
             if trees[i].is_punct("?") {
+                pending_stmt_cfg = None;
                 has_diverged |= !in_callable;
                 stmt_start = false;
                 i += 1;
                 continue;
             }
             if trees[i].is_punct(";") {
+                pending_stmt_cfg = None;
                 (stmt_start, in_block_stmt, in_callable) = (true, false, false);
                 i += 1;
                 continue;
@@ -375,6 +411,7 @@ impl<'a> ContractBodyScanner<'a> {
                     let leaf = resolved.rsplit("::").next().unwrap_or(&resolved);
                     let is_pure_ctor = !is_method && matches!(leaf, "Some" | "Ok" | "Err");
                     let allow_ensures = branch_depth == 0 && call_at_stmt_start && !has_diverged;
+                    let stmt_cfg = pending_stmt_cfg.take();
                     self.record_call(
                         &path,
                         &resolved,
@@ -382,6 +419,7 @@ impl<'a> ContractBodyScanner<'a> {
                         *line,
                         func,
                         allow_ensures,
+                        stmt_cfg.as_deref(),
                         is_method,
                         out,
                     );
@@ -393,6 +431,32 @@ impl<'a> ContractBodyScanner<'a> {
                             && !in_callable;
                     i = call_idx + 1;
                     continue;
+                }
+                if matches!(
+                    resolved.as_str(),
+                    "kani::requires" | "creusot_contracts::requires"
+                ) {
+                    out.contracts.push(ContractClause {
+                        clause_type: "requires".to_string(),
+                        raw_text: format!("__aliased__ {resolved}"),
+                        canonical_tokens: vec!["__aliased__".to_string(), resolved.clone()],
+                        line: trees[i].line(),
+                        in_header: false,
+                    });
+                } else if matches!(
+                    resolved.as_str(),
+                    "kani::assume" | "verus::assume" | "creusot_contracts::assume"
+                ) || (self.in_verus && path == "assume")
+                {
+                    out.assumed
+                        .push(self.make_assumed(func, "aliased_assume", trees[i].line()));
+                    out.opaque_includes.push(OpaqueInclude {
+                        file: self.file.to_string(),
+                        line: trees[i].line(),
+                        kind: "aliased_assume".to_string(),
+                        target: resolved.clone(),
+                        function: func.to_string(),
+                    });
                 }
                 if self.in_verus
                     && path == "invariant"
@@ -444,6 +508,7 @@ impl<'a> ContractBodyScanner<'a> {
         line: usize,
         func: &str,
         allow_ensures: bool,
+        stmt_cfg: Option<&str>,
         is_method: bool,
         out: &mut ExtractedFnBody,
     ) {
@@ -451,12 +516,31 @@ impl<'a> ContractBodyScanner<'a> {
             match resolved {
                 "kani::requires" | "kani::ensures" | "kani::invariant" => {
                     let ctype = resolved.rsplit("::").next().unwrap_or("requires");
-                    if ctype == "requires" || allow_ensures {
+                    if ctype == "requires" || allow_ensures || stmt_cfg.is_some() {
                         let toks = RustLexer::canonicalize_trees(args);
+                        let (raw_text, canonical_tokens) = if let Some(pred) = stmt_cfg {
+                            let mut ct = Vec::with_capacity(toks.len() + 3);
+                            ct.push("__cfg_attr__".to_string());
+                            ct.push(pred.to_string());
+                            ct.push("=>".to_string());
+                            ct.extend(toks.iter().cloned());
+                            (
+                                format!(
+                                    "#[cfg({pred})] {resolved}({})",
+                                    RustLexer::format_canonical(&toks)
+                                ),
+                                ct,
+                            )
+                        } else {
+                            (
+                                format!("{resolved}({})", RustLexer::format_canonical(&toks)),
+                                toks,
+                            )
+                        };
                         out.contracts.push(ContractClause {
                             clause_type: ctype.to_string(),
-                            raw_text: format!("{resolved}({})", RustLexer::format_canonical(&toks)),
-                            canonical_tokens: toks,
+                            raw_text,
+                            canonical_tokens,
                             line,
                             in_header: false,
                         });

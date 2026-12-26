@@ -100,6 +100,7 @@ pub struct FunctionItem {
     pub col: usize,
     pub is_proof_harness: bool,
     pub is_proof_lemma_file: bool,
+    pub in_verus: bool,
     pub cfg_attrs: Vec<String>,
     pub signature_tokens: Vec<String>,
     pub body_tokens: Vec<String>,
@@ -139,6 +140,7 @@ pub struct ModuleContractIndex {
     pub opaque_includes: Vec<OpaqueInclude>,
     pub module_assumed_sites: Vec<AssumedSite>,
     pub(crate) macro_defs: Vec<MacroDef>,
+    pub(crate) item_macros: Vec<(String, String, usize)>,
 }
 
 impl ModuleContractIndex {

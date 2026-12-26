@@ -507,7 +507,7 @@ fn mr2_l_8_cargo_build_rustflags_ancestor_and_cargo_home_invalidate_cache() {
     if make_dir_link(&outside, &p_cargo) {
         let err_sym = ModuleContractIndex::index_repo(&repo, false, None).unwrap_err();
         assert!(err_sym.contains("symlink or reparse"));
-        let _ = fs::remove_dir(&p_cargo);
+        let _ = fs::remove_dir(&p_cargo).or_else(|_| fs::remove_file(&p_cargo));
     }
     let ok = ModuleContractIndex::index_repo(&repo, false, None).unwrap();
     assert!(matches!(ok, IndexLoadOutcome::Ready(_)));

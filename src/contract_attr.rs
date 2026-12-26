@@ -33,6 +33,7 @@ pub(crate) struct AttrNode {
     pub is_inner: bool,
     pub from_cfg_attr: bool,
     pub conditional: bool,
+    pub cfg_pred: Option<String>,
     pub depth_exceeded: bool,
 }
 
@@ -68,10 +69,14 @@ impl AttrNode {
 
     /// Convert contract attributes (`requires`/`ensures`/`invariant`) into a clause.
     ///
-    /// Conditional `ensures`/`invariant` (wrapped in a non-constant `#[cfg_attr]`)
-    /// are NOT accepted as unconditional postconditions/invariants so an attacker
-    /// cannot weaken `#[ensures(p)]` into `#[cfg_attr(feature = "never", ensures(p))]`.
-    /// Preconditions (`requires`) ARE always extracted even when conditional so
+    /// Conditional `ensures`/`invariant` (wrapped in a non-constant `#[cfg_attr]`,
+    /// such as idiomatic `#[cfg_attr(kani, kani::ensures(...))]`) retain their
+    /// canonical predicate in `canonical_tokens` so:
+    /// 1. Weakening unconditional `#[ensures(p)]` into `#[cfg_attr(feature = "never", ensures(p))]`
+    ///    is still blocked (different canonical clause).
+    /// 2. Deleting or weakening `#[cfg_attr(kani, kani::ensures(p))]` is also blocked.
+    ///
+    /// Preconditions (`requires`) are always extracted even when conditional so
     /// newly added guarded preconditions cannot bypass `ContractGuard`.
     pub(crate) fn to_contract_with_aliases(
         &self,
@@ -92,8 +97,25 @@ impl AttrNode {
         if !matches!(leaf, "requires" | "ensures" | "invariant") {
             return None;
         }
-        if self.conditional && leaf != "requires" {
-            return None;
+        if self.conditional {
+            let pred = self.cfg_pred.as_deref()?;
+            let mut canonical_tokens = Vec::with_capacity(self.args_tokens.len() + 3);
+            canonical_tokens.push("__cfg_attr__".to_string());
+            canonical_tokens.push(pred.to_string());
+            canonical_tokens.push("=>".to_string());
+            canonical_tokens.extend(self.args_tokens.iter().cloned());
+            return Some(ContractClause {
+                clause_type: leaf.to_string(),
+                raw_text: format!(
+                    "#[cfg_attr({}, {}({}))]",
+                    pred,
+                    resolved,
+                    RustLexer::format_canonical(&self.args_tokens)
+                ),
+                canonical_tokens,
+                line: self.line,
+                in_header,
+            });
         }
         Some(ContractClause {
             clause_type: leaf.to_string(),
@@ -166,6 +188,7 @@ pub(crate) fn parse_attr_expanded(
         0,
         false,
         false,
+        None,
         &mut raw_tokens,
         &mut out,
     );
@@ -183,6 +206,7 @@ fn expand_attr_tokens(
     depth: usize,
     from_cfg_attr: bool,
     conditional: bool,
+    cfg_pred: Option<&str>,
     raw_tokens: &mut Vec<String>,
     out: &mut Vec<AttrNode>,
 ) {
@@ -195,6 +219,7 @@ fn expand_attr_tokens(
             is_inner,
             from_cfg_attr: true,
             conditional,
+            cfg_pred: cfg_pred.map(str::to_string),
             depth_exceeded: true,
         });
         return;
@@ -222,6 +247,7 @@ fn expand_attr_tokens(
                             is_inner,
                             from_cfg_attr: true,
                             conditional: true,
+                            cfg_pred: None,
                             depth_exceeded: false,
                         });
                         return;
@@ -237,6 +263,7 @@ fn expand_attr_tokens(
                                     depth + 1,
                                     true,
                                     conditional,
+                                    cfg_pred,
                                     raw_tokens,
                                     out,
                                 );
@@ -247,6 +274,11 @@ fn expand_attr_tokens(
                         }
                     }
                     None => {
+                        let pred_fmt = RustLexer::format_canonical(&pred_tokens);
+                        let combined = match cfg_pred {
+                            Some(prev) => format!("all({prev}, {pred_fmt})"),
+                            None => pred_fmt,
+                        };
                         let before = out.len();
                         for sub in &parts[1..] {
                             if !sub.is_empty() {
@@ -257,6 +289,7 @@ fn expand_attr_tokens(
                                     depth + 1,
                                     true,
                                     true,
+                                    Some(&combined),
                                     raw_tokens,
                                     out,
                                 );
@@ -285,6 +318,7 @@ fn expand_attr_tokens(
                 depth + 1,
                 from_cfg_attr,
                 conditional,
+                cfg_pred,
                 raw_tokens,
                 out,
             );
@@ -306,6 +340,7 @@ fn expand_attr_tokens(
         is_inner,
         from_cfg_attr,
         conditional,
+        cfg_pred: cfg_pred.map(str::to_string),
         depth_exceeded: false,
     });
 }

@@ -20,7 +20,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::git_exec::GitExec;
 use crate::velum::git_union::compute_union_paths;
-use crate::velum::root::{has_ntfs_ads, sanitize_ntfs_path, strip_verbatim_prefix};
+use crate::velum::root::{
+    has_ntfs_ads, normalize_separators, sanitize_ntfs_path, strip_verbatim_prefix,
+};
 
 /// Maximum allowed byte length for `Sigillum` `unlock_payload` and `unlock_sig` files (64 KiB).
 pub const MAX_UNLOCK_FILE_BYTES: u64 = 64 * 1024;
@@ -360,7 +362,26 @@ impl PathGuard {
         }
         let clean_root = strip_verbatim_prefix(root);
         let candidate = if raw.is_absolute() {
-            strip_verbatim_prefix(raw)
+            let stripped = strip_verbatim_prefix(raw);
+            #[cfg(target_os = "macos")]
+            {
+                let s = normalize_separators(&stripped);
+                if s.starts_with("/tmp/")
+                    || s == "/tmp"
+                    || s.starts_with("/var/")
+                    || s == "/var"
+                    || s.starts_with("/etc/")
+                    || s == "/etc"
+                {
+                    PathBuf::from(format!("/private{s}"))
+                } else {
+                    stripped
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                stripped
+            }
         } else {
             clean_root.join(raw)
         };

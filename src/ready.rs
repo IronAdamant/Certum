@@ -112,83 +112,90 @@ impl ReadyProbe {
             )
         };
 
-        let (health, summary, fix, cache_entries, indexed_functions, analysed_at) = if cache
-            .dir()
-            .is_file()
-        {
-            (
-                HealthState::Error,
-                format!(
-                    "Proof cache path '{}' is a regular file, not a directory; {installed_desc}.",
-                    normalize_separators(cache.dir())
-                ),
-                Some("Pass a writable directory to --cache-dir.".to_string()),
-                0,
-                0,
-                None,
-            )
-        } else if cache.is_indexing_locked() {
-            (
-                HealthState::Indexing,
-                format!("Contract index warming in progress; {installed_desc}."),
-                None,
-                cache.count_entries().unwrap_or(0),
-                0,
-                None,
-            )
-        } else {
-            match cache.read_index_meta() {
-                Err(err) => (
+        let (health, summary, fix, cache_entries, indexed_functions, analysed_at, behind_commits) =
+            if cache.dir().is_file() {
+                (
                     HealthState::Error,
-                    format!("Proof cache metadata error: {err}; {installed_desc}."),
-                    Some(format!(
-                        "certum warm --project-root \"{}\"",
-                        normalize_separators(&root)
-                    )),
+                    format!(
+                        "Proof cache path '{}' is a regular file, not a directory; {installed_desc}.",
+                        normalize_separators(cache.dir())
+                    ),
+                    Some("Pass a writable directory to --cache-dir.".to_string()),
                     0,
                     0,
                     None,
-                ),
-                Ok(None) => (
-                    HealthState::Unindexed,
-                    format!("Contract index not warmed yet; {installed_desc}."),
-                    Some(format!(
-                        "certum warm --project-root \"{}\"",
-                        normalize_separators(&root)
-                    )),
+                    None,
+                )
+            } else if cache.is_indexing_locked() {
+                (
+                    HealthState::Indexing,
+                    format!("Contract index warming in progress; {installed_desc}."),
+                    None,
                     cache.count_entries().unwrap_or(0),
                     0,
                     None,
-                ),
-                Ok(Some(meta)) => {
-                    let entries = cache.count_entries().unwrap_or(0);
-                    let state = if entries == 0 {
-                        HealthState::ReadyEmpty
-                    } else {
-                        HealthState::Ready
-                    };
-                    let msg = if entries == 0 {
-                        format!(
+                    None,
+                )
+            } else {
+                match cache.read_index_meta() {
+                    Err(err) => (
+                        HealthState::Error,
+                        format!("Proof cache metadata error: {err}; {installed_desc}."),
+                        Some(format!(
+                            "certum warm --project-root \"{}\"",
+                            normalize_separators(&root)
+                        )),
+                        0,
+                        0,
+                        None,
+                        None,
+                    ),
+                    Ok(None) => (
+                        HealthState::Unindexed,
+                        format!("Contract index not warmed yet; {installed_desc}."),
+                        Some(format!(
+                            "certum warm --project-root \"{}\"",
+                            normalize_separators(&root)
+                        )),
+                        cache.count_entries().unwrap_or(0),
+                        0,
+                        None,
+                        None,
+                    ),
+                    Ok(Some(meta)) => {
+                        let entries = cache.count_entries().unwrap_or(0);
+                        let state = if entries == 0 {
+                            HealthState::ReadyEmpty
+                        } else {
+                            HealthState::Ready
+                        };
+                        let msg = if entries == 0 {
+                            format!(
                                 "Cache initialized (0 entries, {} functions indexed); {installed_desc}.",
                                 meta.functions_indexed
                             )
-                    } else {
-                        format!(
+                        } else {
+                            format!(
                                 "Cache ready ({entries} entries, {} functions indexed); {installed_desc}.",
                                 meta.functions_indexed
                             )
-                    };
-                    (
-                        state,
-                        msg,
-                        None,
-                        entries,
-                        meta.functions_indexed,
-                        Some(meta.analysed_at),
-                    )
+                        };
+                        let behind = meta
+                            .git_commit
+                            .as_deref()
+                            .and_then(|base| compute_behind_commits(&root, base));
+                        (
+                            state,
+                            msg,
+                            None,
+                            entries,
+                            meta.functions_indexed,
+                            Some(meta.analysed_at),
+                            behind,
+                        )
+                    }
                 }
-            }
-        };
+            };
 
         let mut env = ReadyEnvelope::new("certum", CERTUM_VERSION, health, summary);
         if let Some(f) = fix {
@@ -196,6 +203,9 @@ impl ReadyProbe {
         }
         if let Some(ts) = analysed_at {
             env = env.with_analysed_at(ts);
+        }
+        if let Some(behind) = behind_commits {
+            env = env.with_behind_commits(behind);
         }
 
         Ok(ReadyReport {
@@ -206,4 +216,28 @@ impl ReadyProbe {
             tool_ledger: ledger,
         })
     }
+}
+
+fn compute_behind_commits(root: &Path, indexed_commit: &str) -> Option<u64> {
+    let head_out = crate::git_exec::GitExec::run_output(root, &["rev-parse", "HEAD"]).ok()?;
+    if !head_out.status.success() {
+        return None;
+    }
+    let head = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+    if head.is_empty() {
+        return None;
+    }
+    if head == indexed_commit {
+        return Some(0);
+    }
+    let range = format!("{indexed_commit}..{head}");
+    let out = crate::git_exec::GitExec::run_output(
+        root,
+        &["rev-list", "--count", "--end-of-options", &range, "--"],
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }

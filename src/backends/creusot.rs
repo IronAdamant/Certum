@@ -52,7 +52,8 @@ impl CreusotAdapter {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let missing = stderr.contains("no such command")
                     || stderr.contains("not found")
-                    || stderr.contains("No such file");
+                    || stderr.contains("No such file")
+                    || stderr.contains("rustup could not choose a version of cargo");
                 LedgerRow {
                     tool: "creusot".to_string(),
                     state: if missing {
