@@ -325,6 +325,79 @@ fn mr2_s_7_all_19_suite_tool_state_dotdirs_excluded_from_git_tree() {
 }
 
 #[test]
+fn cold_repo_readonly_and_absent_info_exclude_ignores_all_sibling_tool_stores() {
+    let tmp = TempDir::new("cold-exclude");
+    let repo = tmp.0.join("repo");
+    init_commit(&repo, &[("src/lib.rs", "pub fn clean() -> u32 { 1 }\n")]);
+    let head_tree = run_git(&repo, &["rev-parse", "HEAD^{tree}"]);
+
+    // Make `.git/info/exclude` empty and read-only (`0444`), simulating `legatus wrap`.
+    let info_exclude = repo.join(".git/info/exclude");
+    fs::write(&info_exclude, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&info_exclude, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = fs::metadata(&info_exclude).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&info_exclude, perms).unwrap();
+    }
+
+    for rel in [
+        ".adsertio/claims/c1.md",
+        ".libellus/notes/n1.md",
+        ".swarmnotes/r1.md",
+        ".swarmwork/w1.txt",
+        ".wikifier_staging/wk_cache",
+        ".hub/state.json",
+        ".stele/idx",
+        ".mnema/db",
+        "_harness/ready.json",
+        ".trammel",
+    ] {
+        let full = repo.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full, "tool-state\n").unwrap();
+    }
+
+    let prov_ro = ProofReceipt::compute_git_provenance(&repo).unwrap();
+    assert_eq!(prov_ro.git_tree, head_tree);
+    assert!(!prov_ro.dirty);
+
+    // Restore writability, remove `.git/info/exclude`, and re-verify absent exclude behavior.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&info_exclude, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut perms = fs::metadata(&info_exclude).unwrap().permissions();
+            perms.set_readonly(false);
+            fs::set_permissions(&info_exclude, perms).unwrap();
+        }
+    }
+    fs::remove_file(&info_exclude).unwrap();
+
+    let prov_absent = ProofReceipt::compute_git_provenance(&repo).unwrap();
+    assert_eq!(prov_absent.git_tree, head_tree);
+    assert!(!prov_absent.dirty);
+
+    // Real untracked source file MUST still change `git_tree` and mark `dirty == true`.
+    fs::write(repo.join("src/extra.rs"), "pub fn extra() -> u32 { 2 }\n").unwrap();
+    let dirty = ProofReceipt::compute_git_provenance(&repo).unwrap();
+    assert_ne!(dirty.git_tree, head_tree);
+    assert!(dirty.dirty);
+}
+
+#[test]
 fn mr2_s_14_git_config_resolve_rel_path_refuses_junctions_before_canonicalize() {
     let tmp = TempDir::new("s14");
     let real_git = tmp.0.join("real_git");

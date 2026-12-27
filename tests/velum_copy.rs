@@ -1,4 +1,4 @@
-//! Verifies that the embedded Velum v0.3.6 subset (`src/velum/`) matches the
+//! Verifies that the embedded Velum v0.3.7 subset (`src/velum/`) matches the
 //! exact pinned SHA-256 hashes from `Velum/conformance/core-stamps.txt` and
 //! depends strictly on `std` + `super::*` (zero `crate::` references).
 
@@ -59,7 +59,7 @@ const EXPECTED_FILES: &[(&str, &str)] = &[
     ),
     (
         "root.rs",
-        "68f079699ed93cf8ae4d88c301e2e746e990a2aaf5822d8ab472df74dfcb7005",
+        "ebdcda4c99278045fa92a9e3bb2ef85baf5fdcb4977de1622b775f39841ce6d1",
     ),
     (
         "stamp.rs",
@@ -118,7 +118,7 @@ fn velum_v036_subset_matches_pinned_hashes() {
         let actual = sha256_hex(&normalize_crlf(&raw));
         assert_eq!(
             actual, expected,
-            "src/velum/{name} drifted from pinned Velum v0.3.6 release"
+            "src/velum/{name} drifted from pinned Velum v0.3.7 release"
         );
     }
 }
