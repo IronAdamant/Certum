@@ -2,6 +2,12 @@
 
 All notable changes to **Certum** (Formal Verification Orchestrator, Opaque Proof-Cache & Semantic Contract Anti-Weakening Guard — Backend `#15`) are documented in this file.
 
+## [Unreleased] - 2026-12-28
+
+### Fixed & Updated
+- **Temp-Index Stamper & `Velum v0.3.7` Sync (`2188a8f`):** Expanded `SUITE_TOOL_STATE_DIRS` in `src/receipt.rs` from 19 to 26 excluded sibling suite state directories (adding `.hub`, `.mnema`, `.stele`, `.swarmnotes`, `.swarmwork`, `.wikifier_staging`, and `_harness`, covered by `tests/mr2_regressions.rs`) and synced embedded 18-file `src/velum/` (`root.rs`) to **`Velum v0.3.7`** (`stamp=a68ae7da...`, **93/93** tests).
+- **Cross-OS CI, macOS Hardening & Docs (`c766ebd`, `34db1e1`, `7067f3c`, `2c72006`, `1a58af4`, `0d43797`, `b3ff17f`):** Hardened macOS verification/trust with `behind_commits` and 5-state `ready` JSON, added the 3-OS GitHub Actions workflow (`.github/workflows/ci.yml`), read Linux `/proc/self/status` real UID (`src/sigillum_trust.rs`) and disabled git auto-maintenance lock races (`src/git_exec.rs`), and added plain-English `README.md` (including solver/`cbmc`/`verify-diff` `goals=0` notes) + technical `AGENTS.md`.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added
